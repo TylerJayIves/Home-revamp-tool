@@ -1,0 +1,470 @@
+import { FloorMask, type Mode, type Pt } from './mask';
+import { photoLighting, renderFloor } from './render';
+import { SWATCHES, buildTexture, textureFromImage, type Texture } from './textures';
+
+const MAX_DIM = 1600; // working resolution — keeps rendering snappy on phones
+
+type Step = 'photo' | 'select' | 'floor';
+type Tool = 'wand' | 'outline' | 'brush';
+
+const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
+const $$ = <T extends HTMLElement = HTMLElement>(sel: string) => Array.from(document.querySelectorAll(sel)) as T[];
+
+const view = $<HTMLCanvasElement>('#view');
+const overlay = $<HTMLCanvasElement>('#overlay');
+const vctx = view.getContext('2d')!;
+const octx = overlay.getContext('2d')!;
+
+const state = {
+  step: 'photo' as Step,
+  photo: null as ImageData | null,
+  photoCanvas: null as HTMLCanvasElement | null,
+  mask: null as FloorMask | null,
+  tool: 'wand' as Tool,
+  mode: 'add' as Mode,
+  outline: [] as Pt[],
+  brushing: false,
+  lastBrush: null as Pt | null,
+  hover: null as Pt | null,
+  quad: [] as Pt[],
+  dragCorner: -1,
+  texture: null as Texture | null,
+  swatchId: '',
+  lighting: null as ReturnType<typeof photoLighting> | null,
+  coverage: null as Uint8ClampedArray | null,
+  output: null as ImageData | null,
+  comparing: false,
+};
+
+// ---------------------------------------------------------------- photo load
+
+async function loadPhoto(file: File) {
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  URL.revokeObjectURL(url);
+
+  const k = Math.min(1, MAX_DIM / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+  const pc = document.createElement('canvas');
+  pc.width = w; pc.height = h;
+  const pctx = pc.getContext('2d', { willReadFrequently: true })!;
+  pctx.drawImage(img, 0, 0, w, h);
+
+  state.photoCanvas = pc;
+  state.photo = pctx.getImageData(0, 0, w, h);
+  state.mask = new FloorMask(state.photo);
+  state.outline = [];
+  state.quad = [];
+  state.lighting = null;
+  view.width = overlay.width = w;
+  view.height = overlay.height = h;
+  $('#empty').hidden = true;
+  $('#canvasWrap').hidden = false;
+  $('#newPhotoBtn').hidden = false;
+  goto('select');
+}
+
+for (const id of ['#fileInput', '#fileInput2']) {
+  $<HTMLInputElement>(id).addEventListener('change', (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0];
+    if (f) loadPhoto(f).catch((err) => alert('Could not open that image: ' + err));
+    (e.target as HTMLInputElement).value = '';
+  });
+}
+
+// ---------------------------------------------------------------- steps
+
+function goto(step: Step) {
+  if (step !== 'photo' && !state.photo) return;
+  if (step === 'floor' && (!state.mask || state.mask.isEmpty())) return;
+  state.step = step;
+  for (const b of $$<HTMLButtonElement>('#steps button')) {
+    b.classList.toggle('active', b.dataset.step === step);
+  }
+  $<HTMLButtonElement>('[data-step="select"]').disabled = !state.photo;
+  $<HTMLButtonElement>('[data-step="floor"]').disabled = !state.mask || state.mask.isEmpty();
+  for (const p of $$('[data-panel]')) p.hidden = p.dataset.panel !== step;
+
+  if (step === 'floor') {
+    state.coverage = state.mask!.coverage();
+    state.lighting = photoLighting(state.photo!, state.coverage);
+    if (state.quad.length !== 4) resetQuad();
+    if (!state.texture) pickSwatch(SWATCHES[0].id);
+  }
+  scheduleRender();
+}
+
+for (const b of $$<HTMLButtonElement>('#steps button')) {
+  b.addEventListener('click', () => goto(b.dataset.step as Step));
+}
+$('#toFloor').addEventListener('click', () => goto('floor'));
+$('#backToSelect').addEventListener('click', () => goto('select'));
+
+// ---------------------------------------------------------------- selection UI
+
+const TOOL_HINTS: Record<Tool, string> = {
+  wand: 'Tap on the floor to select areas of similar colour. Tap again on missed patches. Raise sensitivity if it stops short; lower it if it spills onto walls.',
+  outline: 'Tap around the edge of the floor to place points, then tap the first point (or “Close shape”). Great for straight edges.',
+  brush: 'Paint to add floor, or switch to Remove and paint over furniture, rugs and feet you want to keep.',
+};
+
+function setTool(t: Tool) {
+  state.tool = t;
+  state.outline = [];
+  for (const b of $$<HTMLButtonElement>('#toolSeg button')) b.classList.toggle('active', b.dataset.tool === t);
+  $('#tolRow').hidden = t !== 'wand';
+  $('#brushRow').hidden = t !== 'brush';
+  $('#outlineRow').hidden = t !== 'outline';
+  $('#toolHint').textContent = TOOL_HINTS[t];
+  drawOverlay();
+}
+for (const b of $$<HTMLButtonElement>('#toolSeg button')) b.addEventListener('click', () => setTool(b.dataset.tool as Tool));
+
+function setMode(m: Mode) {
+  state.mode = m;
+  for (const b of $$<HTMLButtonElement>('#modeSeg button')) b.classList.toggle('active', b.dataset.mode === m);
+}
+for (const b of $$<HTMLButtonElement>('#modeSeg button')) b.addEventListener('click', () => setMode(b.dataset.mode as Mode));
+
+const tolerance = $<HTMLInputElement>('#tolerance');
+const brushSize = $<HTMLInputElement>('#brushSize');
+bindOutput(tolerance, '#tolOut', (v) => `${v}`);
+bindOutput(brushSize, '#brushOut', (v) => `${v}px`);
+
+function maskChanged() {
+  state.lighting = null;
+  $<HTMLButtonElement>('#toFloor').disabled = state.mask!.isEmpty();
+  $<HTMLButtonElement>('[data-step="floor"]').disabled = state.mask!.isEmpty();
+  scheduleRender();
+}
+
+function closeOutline() {
+  if (state.outline.length >= 3) {
+    state.mask!.polygon(state.outline, state.mode);
+    state.outline = [];
+    maskChanged();
+  }
+}
+$('#closeOutline').addEventListener('click', closeOutline);
+$('#cancelOutline').addEventListener('click', () => { state.outline = []; drawOverlay(); });
+$('#undo').addEventListener('click', () => {
+  if (state.tool === 'outline' && state.outline.length) { state.outline.pop(); drawOverlay(); return; }
+  if (state.mask?.undo()) maskChanged();
+});
+$('#clearMask').addEventListener('click', () => { state.mask?.clear(); maskChanged(); });
+
+// ---------------------------------------------------------------- floor UI
+
+const scale = $<HTMLInputElement>('#scale');
+const rotation = $<HTMLInputElement>('#rotation');
+const shading = $<HTMLInputElement>('#shading');
+const brightness = $<HTMLInputElement>('#brightness');
+bindOutput(scale, '#scaleOut', (v) => `${v}×`);
+bindOutput(rotation, '#rotOut', (v) => `${v}°`);
+bindOutput(shading, '#shadeOut', (v) => `${Math.round(+v * 100)}%`);
+bindOutput(brightness, '#brightOut', (v) => `${Math.round(+v * 100)}%`);
+const showGuide = $<HTMLInputElement>('#showGuide');
+showGuide.addEventListener('change', drawOverlay);
+
+function bindOutput(input: HTMLInputElement, out: string, fmt: (v: string) => string) {
+  const o = $(out);
+  const upd = () => { o.textContent = fmt(input.value); scheduleRender(); };
+  input.addEventListener('input', upd);
+  o.textContent = fmt(input.value);
+}
+
+const textureCache = new Map<string, Texture>();
+function getTexture(id: string): Texture {
+  let t = textureCache.get(id);
+  if (!t) {
+    const def = SWATCHES.find((s) => s.id === id)!;
+    t = buildTexture(def.make());
+    textureCache.set(id, t);
+  }
+  return t;
+}
+
+function pickSwatch(id: string) {
+  state.swatchId = id;
+  state.texture = getTexture(id);
+  const def = SWATCHES.find((s) => s.id === id);
+  if (def) { scale.value = String(def.scale); scale.dispatchEvent(new Event('input')); }
+  for (const el of $$('.swatch')) el.classList.toggle('active', el.dataset.id === id);
+  scheduleRender();
+}
+
+function buildSwatchGrid() {
+  const grid = $('#swatches');
+  let group = '';
+  for (const s of SWATCHES) {
+    if (s.group !== group) {
+      group = s.group;
+      const h = document.createElement('div');
+      h.className = 'swatch-group';
+      h.textContent = group;
+      grid.appendChild(h);
+    }
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.dataset.id = s.id;
+    b.title = s.name;
+    b.appendChild(getTexture(s.id).preview);
+    const label = document.createElement('small');
+    label.textContent = s.name;
+    b.appendChild(label);
+    b.addEventListener('click', () => pickSwatch(s.id));
+    grid.appendChild(b);
+  }
+}
+
+let customCount = 0;
+$<HTMLInputElement>('#swatchInput').addEventListener('change', async (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  URL.revokeObjectURL(url);
+  const id = `custom${++customCount}`;
+  const tex = textureFromImage(img);
+  textureCache.set(id, tex);
+
+  const grid = $('#swatches');
+  if (customCount === 1) {
+    const h = document.createElement('div');
+    h.className = 'swatch-group';
+    h.textContent = 'Your samples';
+    grid.appendChild(h);
+  }
+  const b = document.createElement('button');
+  b.className = 'swatch';
+  b.dataset.id = id;
+  b.appendChild(tex.preview);
+  const label = document.createElement('small');
+  label.textContent = `Sample ${customCount}`;
+  b.appendChild(label);
+  b.addEventListener('click', () => pickSwatch(id));
+  grid.appendChild(b);
+  pickSwatch(id);
+});
+
+function resetQuad() {
+  const b = state.mask!.bounds();
+  const w = state.photo!.width, h = state.photo!.height;
+  const { x0, y0, x1, y1 } = b ?? { x0: 0, y0: h / 2, x1: w, y1: h };
+  const bw = x1 - x0, bh = y1 - y0, cx = (x0 + x1) / 2;
+  const top = y0 + bh * 0.3, bot = y1 - bh * 0.08;
+  state.quad = [
+    { x: cx - bw * 0.22, y: top },
+    { x: cx + bw * 0.22, y: top },
+    { x: cx + bw * 0.38, y: bot },
+    { x: cx - bw * 0.38, y: bot },
+  ];
+  scheduleRender();
+}
+$('#resetQuad').addEventListener('click', resetQuad);
+
+const compareBtn = $('#compare');
+const startCompare = (e: Event) => { e.preventDefault(); state.comparing = true; scheduleRender(); };
+const endCompare = () => { if (state.comparing) { state.comparing = false; scheduleRender(); } };
+compareBtn.addEventListener('pointerdown', startCompare);
+compareBtn.addEventListener('pointerup', endCompare);
+compareBtn.addEventListener('pointerleave', endCompare);
+compareBtn.addEventListener('pointercancel', endCompare);
+
+$('#save').addEventListener('click', async () => {
+  const blob: Blob | null = await new Promise((r) => view.toBlob(r, 'image/jpeg', 0.92));
+  if (!blob) return;
+  const name = `floor-${(SWATCHES.find((s) => s.id === state.swatchId)?.name ?? 'sample').replace(/\s+/g, '-').toLowerCase()}.jpg`;
+  const file = new File([blob], name, { type: 'image/jpeg' });
+  // On phones the share sheet offers "Save image" to the camera roll.
+  if (navigator.canShare?.({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
+    try { await navigator.share({ files: [file] }); return; } catch { /* cancelled — fall back */ }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+// ---------------------------------------------------------------- rendering
+
+let pending = false;
+function scheduleRender() {
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => { pending = false; render(); });
+}
+
+function render() {
+  if (!state.photo) return;
+  if (state.step === 'floor' && state.texture && !state.comparing) {
+    if (!state.lighting || !state.coverage) {
+      state.coverage = state.mask!.coverage();
+      state.lighting = photoLighting(state.photo, state.coverage);
+    }
+    if (!state.output) state.output = new ImageData(state.photo.width, state.photo.height);
+    renderFloor(state.photo, state.coverage, state.lighting, state.texture, {
+      quad: state.quad,
+      scale: +scale.value,
+      rotationDeg: +rotation.value,
+      shading: +shading.value,
+      brightness: +brightness.value,
+    }, state.output);
+    vctx.putImageData(state.output, 0, 0);
+  } else {
+    vctx.putImageData(state.photo, 0, 0);
+  }
+  drawOverlay();
+}
+
+const tint = document.createElement('canvas');
+/** Screen pixels → image pixels, so handles & lines look the same size at any zoom. */
+const px = () => overlay.width / overlay.getBoundingClientRect().width || 1;
+
+function drawOverlay() {
+  if (!state.photo) return;
+  const { width: w, height: h } = overlay;
+  octx.clearRect(0, 0, w, h);
+  const s = px();
+
+  if (state.step === 'select' && state.mask) {
+    // Orange tint over the current selection.
+    tint.width = w; tint.height = h;
+    const t = tint.getContext('2d')!;
+    t.fillStyle = 'rgba(255,120,40,0.45)';
+    t.fillRect(0, 0, w, h);
+    t.globalCompositeOperation = 'destination-in';
+    t.drawImage(state.mask.canvas, 0, 0);
+    octx.drawImage(tint, 0, 0);
+
+    if (state.outline.length) {
+      octx.lineWidth = 2 * s;
+      octx.strokeStyle = '#fff';
+      octx.setLineDash([6 * s, 4 * s]);
+      octx.beginPath();
+      state.outline.forEach((p, i) => (i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)));
+      if (state.hover) octx.lineTo(state.hover.x, state.hover.y);
+      octx.stroke();
+      octx.setLineDash([]);
+      state.outline.forEach((p, i) => {
+        octx.beginPath();
+        octx.arc(p.x, p.y, (i === 0 ? 8 : 5) * s, 0, Math.PI * 2);
+        octx.fillStyle = i === 0 ? '#ff7828' : '#fff';
+        octx.fill();
+        octx.strokeStyle = '#000';
+        octx.lineWidth = 1 * s;
+        octx.stroke();
+      });
+    }
+    if (state.tool === 'brush' && state.hover) {
+      octx.beginPath();
+      octx.arc(state.hover.x, state.hover.y, +brushSize.value / 2, 0, Math.PI * 2);
+      octx.strokeStyle = state.mode === 'add' ? '#fff' : '#ff4d4d';
+      octx.lineWidth = 2 * s;
+      octx.stroke();
+    }
+  }
+
+  if (state.step === 'floor' && showGuide.checked && state.quad.length === 4 && !state.comparing) {
+    octx.lineWidth = 2 * s;
+    octx.strokeStyle = 'rgba(255,255,255,0.9)';
+    octx.setLineDash([8 * s, 5 * s]);
+    octx.beginPath();
+    state.quad.forEach((p, i) => (i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)));
+    octx.closePath();
+    octx.stroke();
+    octx.setLineDash([]);
+    for (const p of state.quad) {
+      octx.beginPath();
+      octx.arc(p.x, p.y, 11 * s, 0, Math.PI * 2);
+      octx.fillStyle = 'rgba(255,120,40,0.95)';
+      octx.fill();
+      octx.lineWidth = 2 * s;
+      octx.strokeStyle = '#fff';
+      octx.stroke();
+    }
+  }
+}
+
+// ---------------------------------------------------------------- pointer input
+
+function toImage(e: PointerEvent): Pt {
+  const r = overlay.getBoundingClientRect();
+  return { x: ((e.clientX - r.left) / r.width) * overlay.width, y: ((e.clientY - r.top) / r.height) * overlay.height };
+}
+
+overlay.addEventListener('pointerdown', (e) => {
+  if (!state.mask) return;
+  const p = toImage(e);
+  const s = px();
+  overlay.setPointerCapture(e.pointerId);
+
+  if (state.step === 'floor') {
+    if (!showGuide.checked) return;
+    let best = -1, bestD = 28 * s; // generous hit area for fingers
+    state.quad.forEach((q, i) => {
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d < bestD) { best = i; bestD = d; }
+    });
+    state.dragCorner = best;
+    return;
+  }
+
+  if (state.step !== 'select') return;
+  if (state.tool === 'wand') {
+    document.body.style.cursor = 'progress';
+    // Let the cursor update before the (brief) fill runs.
+    setTimeout(() => {
+      state.mask!.wand(p, +tolerance.value, state.mode);
+      document.body.style.cursor = '';
+      maskChanged();
+    }, 0);
+  } else if (state.tool === 'outline') {
+    const first = state.outline[0];
+    if (first && state.outline.length >= 3 && Math.hypot(first.x - p.x, first.y - p.y) < 16 * s) closeOutline();
+    else { state.outline.push(p); drawOverlay(); }
+  } else if (state.tool === 'brush') {
+    state.mask.checkpoint();
+    state.brushing = true;
+    state.lastBrush = p;
+    state.mask.brush(p, p, +brushSize.value / 2, state.mode);
+    drawOverlay();
+  }
+});
+
+overlay.addEventListener('pointermove', (e) => {
+  const p = toImage(e);
+  state.hover = p;
+  if (state.step === 'floor' && state.dragCorner >= 0) {
+    state.quad[state.dragCorner] = p;
+    scheduleRender();
+    return;
+  }
+  if (state.brushing && state.lastBrush) {
+    state.mask!.brush(state.lastBrush, p, +brushSize.value / 2, state.mode);
+    state.lastBrush = p;
+  }
+  if (state.step === 'select') drawOverlay();
+});
+
+const endPointer = () => {
+  if (state.brushing) { state.brushing = false; state.lastBrush = null; maskChanged(); }
+  state.dragCorner = -1;
+};
+overlay.addEventListener('pointerup', endPointer);
+overlay.addEventListener('pointercancel', endPointer);
+overlay.addEventListener('pointerleave', () => { state.hover = null; if (state.step === 'select') drawOverlay(); });
+
+window.addEventListener('resize', drawOverlay);
+
+// ---------------------------------------------------------------- init
+
+buildSwatchGrid();
+setTool('wand');
