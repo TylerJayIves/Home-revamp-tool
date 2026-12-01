@@ -60,7 +60,25 @@ body {
 .empty { text-align: center; color: #e8e6e3; max-width: 420px; }
 .empty .hint { color: #a9b0b6; }
 
-.canvas-wrap { position: relative; max-width: 100%; max-height: 100%; touch-action: none; }
+.stage { overflow: hidden; touch-action: none; }
+.canvas-wrap { position: relative; max-width: 100%; max-height: 100%; transform-origin: 0 0; will-change: transform; }
+.stage.grab #overlay { cursor: grab; }
+.stage.grabbing #overlay { cursor: grabbing; }
+
+.zoom-ctl {
+  position: absolute; right: 12px; bottom: 12px; z-index: 3;
+  display: flex; align-items: center; gap: 2px;
+  background: rgba(20, 22, 25, 0.82); border-radius: 999px; padding: 4px;
+  color: #fff; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,.3);
+}
+.zoom-ctl button {
+  border: 0; background: transparent; color: #fff; font: inherit; cursor: pointer;
+  min-width: 34px; height: 34px; border-radius: 999px; font-size: 18px; line-height: 1;
+}
+.zoom-ctl button#zoomFit { font-size: 13px; padding: 0 10px; }
+.zoom-ctl button:hover { background: rgba(255,255,255,.15); }
+.zoom-ctl span { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+.zoom-tip kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12px; background: var(--bg); }
 .canvas-wrap canvas { display: block; max-width: 100%; max-height: calc(100vh - 90px); }
 #overlay { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
 

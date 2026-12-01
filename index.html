@@ -31,6 +31,12 @@
           <canvas id="view"></canvas>
           <canvas id="overlay"></canvas>
         </div>
+        <div class="zoom-ctl" id="zoomCtl" hidden>
+          <button id="zoomOut" title="Zoom out (−)" aria-label="Zoom out">−</button>
+          <span id="zoomLabel">100%</span>
+          <button id="zoomIn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button id="zoomFit" title="Fit to screen (0)">Fit</button>
+        </div>
       </section>
 
       <aside class="panel" id="panel">
@@ -56,8 +62,10 @@
           </label>
           <label class="slider" id="brushRow" hidden>
             <span>Brush size <output id="brushOut"></output></span>
-            <input type="range" id="brushSize" min="5" max="200" value="40" />
+            <input type="range" id="brushSize" min="4" max="120" value="30" />
           </label>
+
+          <p class="hint zoom-tip">🔍 <b>Zoom in for detail:</b> scroll the mouse wheel or pinch with two fingers, or use the + − buttons on the photo. Drag to move around (while brushing, hold <kbd>Space</kbd> and drag, or use two fingers). The brush gets finer as you zoom in.</p>
 
           <div class="row" id="outlineRow" hidden>
             <button class="btn" id="closeOutline">Close shape</button>

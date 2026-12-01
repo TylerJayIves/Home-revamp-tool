@@ -1,6 +1,7 @@
 import { FloorMask, type Mode, type Pt } from './mask';
 import { photoLighting, renderFloor } from './render';
 import { SWATCHES, buildTexture, textureFromImage, type Texture } from './textures';
+import { Viewport } from './viewport';
 
 const MAX_DIM = 1600; // working resolution — keeps rendering snappy on phones
 
@@ -63,6 +64,8 @@ async function loadPhoto(file: File) {
   $('#empty').hidden = true;
   $('#canvasWrap').hidden = false;
   $('#newPhotoBtn').hidden = false;
+  $('#zoomCtl').hidden = false;
+  viewport.reset();
   goto('select');
 }
 
@@ -365,7 +368,7 @@ function drawOverlay() {
     }
     if (state.tool === 'brush' && state.hover) {
       octx.beginPath();
-      octx.arc(state.hover.x, state.hover.y, +brushSize.value / 2, 0, Math.PI * 2);
+      octx.arc(state.hover.x, state.hover.y, brushRadius(), 0, Math.PI * 2);
       octx.strokeStyle = state.mode === 'add' ? '#fff' : '#ff4d4d';
       octx.lineWidth = 2 * s;
       octx.stroke();
@@ -393,53 +396,159 @@ function drawOverlay() {
   }
 }
 
-// ---------------------------------------------------------------- pointer input
+// ---------------------------------------------------------------- zoom & pan
 
-function toImage(e: PointerEvent): Pt {
+const stage = $('#stage');
+const viewport = new Viewport($('#canvasWrap'), () => {
+  $('#zoomLabel').textContent = `${Math.round(viewport.z * 100)}%`;
+  drawOverlay();
+});
+$('#zoomIn').addEventListener('click', () => viewport.zoomCentre(1.5));
+$('#zoomOut').addEventListener('click', () => viewport.zoomCentre(1 / 1.5));
+$('#zoomFit').addEventListener('click', () => viewport.reset());
+
+stage.addEventListener('wheel', (e) => {
+  if (!state.photo) return;
+  e.preventDefault();
+  // Trackpad pinch arrives as wheel + ctrlKey with small deltas.
+  const k = e.ctrlKey ? 0.01 : 0.0015;
+  viewport.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * k));
+}, { passive: false });
+
+let spaceDown = false;
+const isTyping = (t: EventTarget | null) => t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox';
+window.addEventListener('keydown', (e) => {
+  if (!state.photo || isTyping(e.target)) return;
+  if (e.code === 'Space') {
+    if (!spaceDown) { spaceDown = true; stage.classList.add('grab'); }
+    e.preventDefault();
+  } else if (e.key === '+' || e.key === '=') viewport.zoomCentre(1.5);
+  else if (e.key === '-' || e.key === '_') viewport.zoomCentre(1 / 1.5);
+  else if (e.key === '0') viewport.reset();
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') { spaceDown = false; stage.classList.remove('grab'); }
+});
+
+/** Brush size is in screen pixels, so zooming in gives a finer brush. */
+const brushRadius = () => (+brushSize.value / 2) * px();
+
+// ---------------------------------------------------------------- pointer input
+//
+// One pointer:  wand / outline act on a *tap*; dragging instead pans the view.
+//               brush paints; perspective corners drag; elsewhere drags pan.
+// Two pointers: pinch to zoom + move (cancels whatever the first finger began).
+// Space+drag or middle-button drag always pans.
+
+function toImage(e: { clientX: number; clientY: number }): Pt {
   const r = overlay.getBoundingClientRect();
   return { x: ((e.clientX - r.left) / r.width) * overlay.width, y: ((e.clientY - r.top) / r.height) * overlay.height };
 }
 
-overlay.addEventListener('pointerdown', (e) => {
-  if (!state.mask) return;
-  const p = toImage(e);
-  const s = px();
-  overlay.setPointerCapture(e.pointerId);
+const pointers = new Map<number, { x: number; y: number }>();
+let pinch: { dist: number; mid: { x: number; y: number } } | null = null;
+let pan: { x: number; y: number } | null = null;
+let tap: { x: number; y: number } | null = null;
+let cornerOrig: Pt | null = null;
+let gestureDone = false; // after a pinch, ignore the remaining finger until all lift
+const TAP_SLOP = 8;
 
+function pinchInfo() {
+  const [a, b] = [...pointers.values()];
+  return { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+}
+
+/** Undo whatever a first finger started when it turns out to be a pinch. */
+function cancelToolAction() {
+  if (state.brushing) {
+    state.brushing = false;
+    state.lastBrush = null;
+    state.mask!.undo();
+    maskChanged();
+  }
+  if (state.dragCorner >= 0 && cornerOrig) {
+    state.quad[state.dragCorner] = cornerOrig;
+    scheduleRender();
+  }
+  state.dragCorner = -1;
+  tap = null;
+  pan = null;
+}
+
+function startPan(e: PointerEvent) {
+  pan = { x: e.clientX, y: e.clientY };
+  stage.classList.add('grabbing');
+}
+
+stage.addEventListener('contextmenu', (e) => { if (state.photo) e.preventDefault(); });
+
+stage.addEventListener('pointerdown', (e) => {
+  if (!state.mask || (e.target as Element).closest('.zoom-ctl')) return;
+  try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size === 2) {
+    cancelToolAction();
+    pinch = pinchInfo();
+    gestureDone = true;
+    return;
+  }
+  if (pointers.size > 2 || gestureDone) return;
+
+  if (e.button === 1 || spaceDown) { e.preventDefault(); startPan(e); return; }
+  if (e.button !== 0) return;
+
+  const p = toImage(e);
   if (state.step === 'floor') {
-    if (!showGuide.checked) return;
-    let best = -1, bestD = 28 * s; // generous hit area for fingers
-    state.quad.forEach((q, i) => {
-      const d = Math.hypot(q.x - p.x, q.y - p.y);
-      if (d < bestD) { best = i; bestD = d; }
-    });
+    let best = -1, bestD = 28 * px(); // generous hit area for fingers
+    if (showGuide.checked) {
+      state.quad.forEach((q, i) => {
+        const d = Math.hypot(q.x - p.x, q.y - p.y);
+        if (d < bestD) { best = i; bestD = d; }
+      });
+    }
     state.dragCorner = best;
+    if (best >= 0) cornerOrig = { ...state.quad[best] };
+    else startPan(e);
     return;
   }
 
   if (state.step !== 'select') return;
-  if (state.tool === 'wand') {
-    document.body.style.cursor = 'progress';
-    // Let the cursor update before the (brief) fill runs.
-    setTimeout(() => {
-      state.mask!.wand(p, +tolerance.value, state.mode);
-      document.body.style.cursor = '';
-      maskChanged();
-    }, 0);
-  } else if (state.tool === 'outline') {
-    const first = state.outline[0];
-    if (first && state.outline.length >= 3 && Math.hypot(first.x - p.x, first.y - p.y) < 16 * s) closeOutline();
-    else { state.outline.push(p); drawOverlay(); }
-  } else if (state.tool === 'brush') {
+  if (state.tool === 'brush') {
     state.mask.checkpoint();
     state.brushing = true;
     state.lastBrush = p;
-    state.mask.brush(p, p, +brushSize.value / 2, state.mode);
+    state.mask.brush(p, p, brushRadius(), state.mode);
     drawOverlay();
+  } else {
+    tap = { x: e.clientX, y: e.clientY }; // decide on pointerup: tap → act, drag → pan
   }
 });
 
-overlay.addEventListener('pointermove', (e) => {
+stage.addEventListener('pointermove', (e) => {
+  if (!state.mask) return;
+  const prev = pointers.get(e.pointerId);
+  if (prev) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pinch && pointers.size === 2) {
+    const now = pinchInfo();
+    viewport.panBy(now.mid.x - pinch.mid.x, now.mid.y - pinch.mid.y);
+    if (pinch.dist > 0) viewport.zoomAt(now.mid.x, now.mid.y, now.dist / pinch.dist);
+    pinch = now;
+    return;
+  }
+
+  if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP_SLOP) {
+    pan = { x: tap.x, y: tap.y };
+    stage.classList.add('grabbing');
+    tap = null;
+  }
+  if (pan) {
+    viewport.panBy(e.clientX - pan.x, e.clientY - pan.y);
+    pan = { x: e.clientX, y: e.clientY };
+    return;
+  }
+
   const p = toImage(e);
   state.hover = p;
   if (state.step === 'floor' && state.dragCorner >= 0) {
@@ -448,21 +557,45 @@ overlay.addEventListener('pointermove', (e) => {
     return;
   }
   if (state.brushing && state.lastBrush) {
-    state.mask!.brush(state.lastBrush, p, +brushSize.value / 2, state.mode);
+    state.mask.brush(state.lastBrush, p, brushRadius(), state.mode);
     state.lastBrush = p;
   }
   if (state.step === 'select') drawOverlay();
 });
 
-const endPointer = () => {
+function endPointer(e: PointerEvent) {
+  if (!pointers.delete(e.pointerId)) return;
+  if (pinch) { if (pointers.size < 2) pinch = null; }
+  else if (tap && e.type === 'pointerup') {
+    const p = toImage({ clientX: tap.x, clientY: tap.y });
+    if (state.tool === 'wand') {
+      document.body.style.cursor = 'progress';
+      // Let the cursor update before the (brief) fill runs.
+      setTimeout(() => {
+        state.mask!.wand(p, +tolerance.value, state.mode);
+        document.body.style.cursor = '';
+        maskChanged();
+      }, 0);
+    } else if (state.tool === 'outline') {
+      p.x = Math.min(overlay.width, Math.max(0, p.x)); // let points snap to the photo edge
+      p.y = Math.min(overlay.height, Math.max(0, p.y));
+      const first = state.outline[0];
+      if (first && state.outline.length >= 3 && Math.hypot(first.x - p.x, first.y - p.y) < 16 * px()) closeOutline();
+      else { state.outline.push(p); drawOverlay(); }
+    }
+  }
   if (state.brushing) { state.brushing = false; state.lastBrush = null; maskChanged(); }
+  tap = null;
+  pan = null;
   state.dragCorner = -1;
-};
-overlay.addEventListener('pointerup', endPointer);
-overlay.addEventListener('pointercancel', endPointer);
-overlay.addEventListener('pointerleave', () => { state.hover = null; if (state.step === 'select') drawOverlay(); });
+  stage.classList.remove('grabbing');
+  if (pointers.size === 0) gestureDone = false;
+}
+stage.addEventListener('pointerup', endPointer);
+stage.addEventListener('pointercancel', endPointer);
+stage.addEventListener('pointerleave', () => { state.hover = null; if (state.step === 'select') drawOverlay(); });
 
-window.addEventListener('resize', drawOverlay);
+window.addEventListener('resize', () => viewport.reset());
 
 // ---------------------------------------------------------------- init
 
