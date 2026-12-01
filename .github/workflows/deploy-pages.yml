@@ -1,5 +1,9 @@
-# Builds the app and publishes it to GitHub Pages on every push to main.
-# One-time setup: repo Settings → Pages → Build and deployment → Source: "GitHub Actions".
+# Builds the app and publishes it to the root of the gh-pages branch on every
+# push to main. Pull request previews live alongside it in gh-pages/pr-preview/
+# (see pr-preview.yml) and are left untouched by this deploy.
+#
+# One-time setup: repo Settings → Pages → Build and deployment →
+#   Source: "Deploy from a branch", Branch: gh-pages, Folder: / (root)
 name: Deploy to GitHub Pages
 
 on:
@@ -8,16 +12,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
-  group: pages
+  group: deploy-main
   cancel-in-progress: true
 
 jobs:
-  build:
+  deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,16 +29,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
+      - uses: JamesIves/github-pages-deploy-action@v4
         with:
-          path: dist
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          folder: dist
+          branch: gh-pages
+          clean-exclude: pr-preview/
+          force: false
