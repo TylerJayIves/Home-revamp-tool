@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <meta name="theme-color" content="#1f2933" />
+    <title>Floor Visualizer</title>
+    <script type="module" crossorigin src="./assets/index-T0mj_0aY.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CNBbY9le.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>Floor Visualizer</h1>
+      <nav class="steps" id="steps">
+        <button data-step="photo" class="active">1 · Photo</button>
+        <button data-step="select" disabled>2 · Select floor</button>
+        <button data-step="floor" disabled>3 · New flooring</button>
+      </nav>
+    </header>
+
+    <main class="layout">
+      <section class="stage" id="stage">
+        <div class="empty" id="empty">
+          <p>Take a photo of your room, or pick one from your device.</p>
+          <div class="pick">
+            <label class="btn primary big camera-only">
+              📷 Take a photo
+              <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden />
+            </label>
+            <label class="btn primary big">
+              🖼️ Choose from gallery
+              <input type="file" id="fileInput" accept="image/*" hidden />
+            </label>
+          </div>
+          <p class="hint">Tip: stand in a doorway and hold the phone at chest height, tilted down a little so plenty of floor is in shot.</p>
+        </div>
+        <div class="canvas-wrap" id="canvasWrap" hidden>
+          <canvas id="view"></canvas>
+          <canvas id="overlay"></canvas>
+        </div>
+        <div class="zoom-ctl" id="zoomCtl" hidden>
+          <button id="zoomOut" title="Zoom out (−)" aria-label="Zoom out">−</button>
+          <span id="zoomLabel">100%</span>
+          <button id="zoomIn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button id="zoomFit" title="Fit to screen (0)">Fit</button>
+        </div>
+      </section>
+
+      <aside class="panel" id="panel">
+        <!-- STEP: select floor -->
+        <div class="step-panel" data-panel="select" hidden>
+          <h2>Select the floor</h2>
+          <p class="hint" id="toolHint"></p>
+
+          <div class="seg" id="toolSeg">
+            <button data-tool="wand" class="active">🪄 Magic wand</button>
+            <button data-tool="outline">✏️ Outline</button>
+            <button data-tool="brush">🖌️ Brush</button>
+          </div>
+
+          <div class="seg" id="modeSeg">
+            <button data-mode="add" class="active">＋ Add</button>
+            <button data-mode="remove">－ Remove</button>
+          </div>
+
+          <label class="slider" id="tolRow">
+            <span>Wand sensitivity <output id="tolOut"></output></span>
+            <input type="range" id="tolerance" min="5" max="90" value="30" />
+          </label>
+          <label class="slider" id="brushRow" hidden>
+            <span>Brush size <output id="brushOut"></output></span>
+            <input type="range" id="brushSize" min="4" max="120" value="30" />
+          </label>
+
+          <p class="hint zoom-tip">🔍 <b>Zoom in for detail:</b> scroll the mouse wheel or pinch with two fingers, or use the + − buttons on the photo. Drag to move around (while brushing, hold <kbd>Space</kbd> and drag, or use two fingers). The brush gets finer as you zoom in.</p>
+
+          <div class="row" id="outlineRow" hidden>
+            <button class="btn" id="closeOutline">Close shape</button>
+            <button class="btn" id="cancelOutline">Cancel shape</button>
+          </div>
+
+          <div class="row">
+            <button class="btn" id="undo">↶ Undo</button>
+            <button class="btn" id="clearMask">Clear selection</button>
+          </div>
+
+          <button class="btn primary wide" id="toFloor" disabled>Next: choose flooring →</button>
+        </div>
+
+        <!-- STEP: new flooring -->
+        <div class="step-panel" data-panel="floor" hidden>
+          <h2>Choose flooring</h2>
+          <div class="swatches" id="swatches"></div>
+          <label class="btn wide">
+            ⬆️ Upload a carpet / floor sample photo
+            <input type="file" id="swatchInput" accept="image/*" hidden />
+          </label>
+
+          <details class="persp" open>
+            <summary>Line up the perspective</summary>
+            <p class="hint">Drag the 4 orange corners so they outline a roughly <b>square</b> patch of floor. Use floorboard lines, tile grout, rug edges or the wall/skirting line as a guide.</p>
+            <label class="check"><input type="checkbox" id="showGuide" checked /> Show corner guide</label>
+            <button class="btn" id="resetQuad">Reset corners</button>
+          </details>
+
+          <label class="slider">
+            <span>Pattern size <output id="scaleOut"></output></span>
+            <input type="range" id="scale" min="0.5" max="12" step="0.1" value="3" />
+          </label>
+          <label class="slider">
+            <span>Rotate pattern <output id="rotOut"></output></span>
+            <input type="range" id="rotation" min="0" max="180" step="1" value="0" />
+          </label>
+          <label class="slider">
+            <span>Keep room shadows <output id="shadeOut"></output></span>
+            <input type="range" id="shading" min="0" max="1" step="0.05" value="0.7" />
+          </label>
+          <label class="slider">
+            <span>Brightness <output id="brightOut"></output></span>
+            <input type="range" id="brightness" min="0.5" max="1.5" step="0.05" value="1" />
+          </label>
+
+          <div class="label-opts">
+            <label class="field grow">
+              <span>Name on saved image</span>
+              <input type="text" id="labelText" maxlength="60" autocomplete="off" enterkeyhint="done"
+                     placeholder="e.g. Primo Plain – Mink" />
+            </label>
+            <label class="field">
+              <span>Corner</span>
+              <select id="labelCorner">
+                <option value="bl">↙ Bottom left</option>
+                <option value="br">↘ Bottom right</option>
+                <option value="tl">↖ Top left</option>
+                <option value="tr">↗ Top right</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint">Clear the name to save without a label.</p>
+
+          <div class="row">
+            <button class="btn" id="compare">👁 Hold to compare</button>
+            <button class="btn" id="backToSelect">← Edit selection</button>
+          </div>
+          <button class="btn primary wide" id="save">💾 Save image</button>
+        </div>
+
+        <div class="step-panel" data-panel="photo">
+          <h2>How it works</h2>
+          <ol class="howto">
+            <li>Take or choose a photo of the room.</li>
+            <li>Tap the floor with the magic wand (or outline it), then brush out furniture.</li>
+            <li>Pick a carpet or floor, line up the perspective, and save the result.</li>
+          </ol>
+          <p class="hint">Everything stays on your device — photos are never uploaded.</p>
+          <div class="row" id="newPhotoBtn" hidden>
+            <label class="btn camera-only">
+              📷 Take new photo
+              <input type="file" id="cameraInput2" accept="image/*" capture="environment" hidden />
+            </label>
+            <label class="btn">
+              🖼️ Choose another
+              <input type="file" id="fileInput2" accept="image/*" hidden />
+            </label>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+  </body>
+</html>
