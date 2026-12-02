@@ -191,11 +191,62 @@ function getTexture(id: string): Texture {
   return t;
 }
 
+// ---- name label for the saved image
+
+const labelText = $<HTMLInputElement>('#labelText');
+const labelCorner = $<HTMLSelectElement>('#labelCorner');
+/** What the user typed for each sample, so switching back and forth keeps their wording. */
+const labelBySwatch = new Map<string, string>();
+const defaultLabel = (id: string) =>
+  SWATCHES.find((s) => s.id === id)?.name ?? `Sample ${id.replace('custom', '')}`;
+
+labelText.addEventListener('input', () => {
+  labelBySwatch.set(state.swatchId, labelText.value);
+  // Uploaded samples have no real name, so let the typed one caption their tile.
+  if (state.swatchId.startsWith('custom')) {
+    const cap = $(`.swatch[data-id="${state.swatchId}"] small`);
+    if (cap) cap.textContent = labelText.value.trim() || defaultLabel(state.swatchId);
+  }
+  drawOverlay();
+});
+labelCorner.addEventListener('change', drawOverlay);
+
+type Corner = 'tl' | 'tr' | 'bl' | 'br';
+
+/** Draws the name as a dark rounded tag in a corner, sized relative to the photo. */
+function drawLabel(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  let text = labelText.value.trim();
+  if (!text) return;
+  const corner = labelCorner.value as Corner;
+  const size = Math.round(Math.min(64, Math.max(14, Math.min(w, h) * 0.035)));
+  const pad = size * 0.6, margin = size * 0.8;
+  ctx.save();
+  ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  ctx.textBaseline = 'middle';
+  const maxText = w - 2 * margin - 2 * pad;
+  if (ctx.measureText(text).width > maxText) {
+    while (text.length > 1 && ctx.measureText(text + '…').width > maxText) text = text.slice(0, -1);
+    text += '…';
+  }
+  const bw = ctx.measureText(text).width + 2 * pad, bh = size + 2 * pad * 0.75;
+  const x = corner.endsWith('l') ? margin : w - margin - bw;
+  const y = corner.startsWith('t') ? margin : h - margin - bh;
+  ctx.fillStyle = 'rgba(20, 22, 25, 0.72)';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, bw, bh, bh * 0.25);
+  else ctx.rect(x, y, bw, bh);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.fillText(text, x + pad, y + bh / 2 + size * 0.04);
+  ctx.restore();
+}
+
 function pickSwatch(id: string) {
   state.swatchId = id;
   state.texture = getTexture(id);
   const def = SWATCHES.find((s) => s.id === id);
   if (def) { scale.value = String(def.scale); scale.dispatchEvent(new Event('input')); }
+  labelText.value = labelBySwatch.get(id) ?? defaultLabel(id);
   for (const el of $$('.swatch')) el.classList.toggle('active', el.dataset.id === id);
   scheduleRender();
 }
@@ -283,9 +334,17 @@ compareBtn.addEventListener('pointerleave', endCompare);
 compareBtn.addEventListener('pointercancel', endCompare);
 
 $('#save').addEventListener('click', async () => {
-  const blob: Blob | null = await new Promise((r) => view.toBlob(r, 'image/jpeg', 0.92));
+  // Copy the rendered photo and stamp the name on the copy.
+  const out = document.createElement('canvas');
+  out.width = view.width; out.height = view.height;
+  const ctx = out.getContext('2d')!;
+  ctx.drawImage(view, 0, 0);
+  drawLabel(ctx, out.width, out.height);
+  const blob: Blob | null = await new Promise((r) => out.toBlob(r, 'image/jpeg', 0.92));
   if (!blob) return;
-  const name = `floor-${(SWATCHES.find((s) => s.id === state.swatchId)?.name ?? 'sample').replace(/\s+/g, '-').toLowerCase()}.jpg`;
+  const slug = (labelText.value.trim() || defaultLabel(state.swatchId))
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'sample';
+  const name = `floor-${slug}.jpg`;
   const file = new File([blob], name, { type: 'image/jpeg' });
   // On phones the share sheet offers "Save image" to the camera roll.
   if (navigator.canShare?.({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
@@ -396,6 +455,9 @@ function drawOverlay() {
       octx.stroke();
     }
   }
+
+  // Preview of the name tag exactly as it will appear on the saved image.
+  if (state.step === 'floor' && !state.comparing) drawLabel(octx, w, h);
 }
 
 // ---------------------------------------------------------------- zoom & pan

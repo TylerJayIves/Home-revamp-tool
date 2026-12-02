@@ -120,6 +120,17 @@ body {
 .slider input { width: 100%; accent-color: var(--accent); }
 .check { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-bottom: 8px; }
 
+.label-opts { display: flex; gap: 8px; margin-top: 14px; }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); min-width: 0; }
+.field.grow { flex: 1; }
+.field input, .field select {
+  font: inherit; font-size: 16px; /* 16px stops iOS zooming in on focus */
+  color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 9px; width: 100%;
+}
+.field input:focus, .field select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.label-opts + .hint { margin-top: 4px; }
+
 .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 4px; }
 .swatch {
   border: 2px solid transparent; border-radius: 8px; padding: 0; background: none; cursor: pointer;
@@ -137,7 +148,10 @@ body {
   html, body { height: auto; }
   .layout { flex-direction: column; flex: none; }
   /* Keep the photo in view while scrolling the controls on a phone. */
-  .stage { flex: none; min-height: 30vh; padding: 8px; position: sticky; top: 0; z-index: 2; }
+  .stage { flex: none; min-height: 30vh; padding: 8px; position: sticky; top: 0; z-index: 2; flex-direction: column; gap: 6px; }
   .canvas-wrap canvas { max-height: 42vh; }
+  /* Below the photo rather than over it, so it never hides the corner name tag. */
+  .zoom-ctl { position: relative; right: auto; bottom: auto; padding: 2px; }
+  .zoom-ctl button { height: 30px; }
   .panel { width: 100%; border-left: 0; border-top: 1px solid var(--line); }
 }
