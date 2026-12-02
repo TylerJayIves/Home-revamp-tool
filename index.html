@@ -21,10 +21,16 @@
       <section class="stage" id="stage">
         <div class="empty" id="empty">
           <p>Take a photo of your room, or pick one from your device.</p>
-          <label class="btn primary big">
-            📷 Take / choose photo
-            <input type="file" id="fileInput" accept="image/*" capture="environment" hidden />
-          </label>
+          <div class="pick">
+            <label class="btn primary big camera-only">
+              📷 Take a photo
+              <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden />
+            </label>
+            <label class="btn primary big">
+              🖼️ Choose from gallery
+              <input type="file" id="fileInput" accept="image/*" hidden />
+            </label>
+          </div>
           <p class="hint">Tip: stand in a doorway and hold the phone at chest height, tilted down a little so plenty of floor is in shot.</p>
         </div>
         <div class="canvas-wrap" id="canvasWrap" hidden>
@@ -128,10 +134,16 @@
             <li>Pick a carpet or floor, line up the perspective, and save the result.</li>
           </ol>
           <p class="hint">Everything stays on your device — photos are never uploaded.</p>
-          <label class="btn wide" id="newPhotoBtn" hidden>
-            📷 Use a different photo
-            <input type="file" id="fileInput2" accept="image/*" capture="environment" hidden />
-          </label>
+          <div class="row" id="newPhotoBtn" hidden>
+            <label class="btn camera-only">
+              📷 Take new photo
+              <input type="file" id="cameraInput2" accept="image/*" capture="environment" hidden />
+            </label>
+            <label class="btn">
+              🖼️ Choose another
+              <input type="file" id="fileInput2" accept="image/*" hidden />
+            </label>
+          </div>
         </div>
       </aside>
     </main>

@@ -69,7 +69,9 @@ async function loadPhoto(file: File) {
   goto('select');
 }
 
-for (const id of ['#fileInput', '#fileInput2']) {
+// "camera" inputs use capture= to open the camera directly; the others open
+// the normal picker so photos already on the device can be chosen.
+for (const id of ['#fileInput', '#fileInput2', '#cameraInput', '#cameraInput2']) {
   $<HTMLInputElement>(id).addEventListener('change', (e) => {
     const f = (e.target as HTMLInputElement).files?.[0];
     if (f) loadPhoto(f).catch((err) => alert('Could not open that image: ' + err));

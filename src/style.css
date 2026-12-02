@@ -59,6 +59,12 @@ body {
 
 .empty { text-align: center; color: #e8e6e3; max-width: 420px; }
 .empty .hint { color: #a9b0b6; }
+.pick { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.pick .btn { min-width: 250px; }
+/* The direct-to-camera button only makes sense on phones/tablets. */
+@media (hover: hover) and (pointer: fine) {
+  .camera-only { display: none !important; }
+}
 
 .stage { overflow: hidden; touch-action: none; }
 .canvas-wrap { position: relative; max-width: 100%; max-height: 100%; transform-origin: 0 0; will-change: transform; }
