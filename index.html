@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
     <meta name="theme-color" content="#1f2933" />
     <title>Floor Visualizer</title>
-    <script type="module" crossorigin src="./assets/index-9m1ENr1R.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BKdNGhgF.css">
+    <script type="module" crossorigin src="./assets/index-T0mj_0aY.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CNBbY9le.css">
   </head>
   <body>
     <header class="topbar">
@@ -119,6 +119,24 @@
             <span>Brightness <output id="brightOut"></output></span>
             <input type="range" id="brightness" min="0.5" max="1.5" step="0.05" value="1" />
           </label>
+
+          <div class="label-opts">
+            <label class="field grow">
+              <span>Name on saved image</span>
+              <input type="text" id="labelText" maxlength="60" autocomplete="off" enterkeyhint="done"
+                     placeholder="e.g. Primo Plain – Mink" />
+            </label>
+            <label class="field">
+              <span>Corner</span>
+              <select id="labelCorner">
+                <option value="bl">↙ Bottom left</option>
+                <option value="br">↘ Bottom right</option>
+                <option value="tl">↖ Top left</option>
+                <option value="tr">↗ Top right</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint">Clear the name to save without a label.</p>
 
           <div class="row">
             <button class="btn" id="compare">👁 Hold to compare</button>
